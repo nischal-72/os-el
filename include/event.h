@@ -9,7 +9,8 @@ typedef enum {
     IO_BLOCK,
     IO_COMPLETE,
     SCHEDULE_TICK,
-    ADAPT_WINDOW
+    ADAPT_WINDOW,
+    TELEMETRY_UPDATE
 } event_type_t;
 
 typedef struct Event {

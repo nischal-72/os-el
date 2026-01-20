@@ -1,0 +1,11 @@
+src/simulator.c: In function ‘sim_run’:
+src/simulator.c:55:9: warning: implicit declaration of function ‘clock_gettime’ [-Wimplicit-function-declaration]
+   55 |         clock_gettime(CLOCK_MONOTONIC, &sim->last_telemetry_time);
+      |         ^~~~~~~~~~~~~
+src/simulator.c:55:23: error: ‘CLOCK_MONOTONIC’ undeclared (first use in this function)
+   55 |         clock_gettime(CLOCK_MONOTONIC, &sim->last_telemetry_time);
+      |                       ^~~~~~~~~~~~~~~
+src/simulator.c:55:23: note: each undeclared identifier is reported only once for each function it appears in
+src/simulator.c:99:9: warning: enumeration value ‘TELEMETRY_UPDATE’ not handled in switch [-Wswitch]
+   99 |         switch (ev.type) {
+      |         ^~~~~~

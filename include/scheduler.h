@@ -19,7 +19,7 @@ Scheduler* scheduler_create_fcfs();
 Scheduler* scheduler_create_rr(double quantum);
 Scheduler* scheduler_create_sjf();
 Scheduler* scheduler_create_priority();
-Scheduler* scheduler_create_ammwcs(Weights initial_weights);
+Scheduler* scheduler_create_ammwcs(Weights initial_weights, int use_telemetry);
 Weights ammwcs_get_weights(Scheduler* sched);
 
 void scheduler_destroy(Scheduler* sched);

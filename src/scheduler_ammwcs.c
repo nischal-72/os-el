@@ -5,7 +5,10 @@
 #include "scheduler.h"
 #include "config.h"
 #include "util.h"
+#include "config.h"
+#include "util.h"
 #include "metrics.h"
+#include "linux_telemetry.h"
 
 typedef struct {
     Weights w;
@@ -17,6 +20,8 @@ typedef struct {
     double avg_latency;
     double io_frac;
     int queue_pressure;
+    
+    int use_telemetry;
 } AMMWCSData;
 
 static void ammwcs_enqueue(Scheduler* self, PCB* proc) {
@@ -94,6 +99,25 @@ static void ammwcs_adapt(Scheduler* self, double current_time) {
     double io_frac = data->io_frac;
     double queue_pressure = data->size; // simplied
     double latency = data->avg_latency;
+    
+    // Telemetry Blending
+    if (data->use_telemetry) {
+        // Blend Queue Pressure with Load Average (normalized roughly 0-5)
+        // load_1min > 1.0 means overload for 1 cpu.
+        double real_load = g_sys_telemetry.load_1min * 2.0; // scale up slightly
+        queue_pressure = (1.0 - TELEMETRY_BLEND_LOAD) * queue_pressure + 
+                         TELEMETRY_BLEND_LOAD * real_load;
+                         
+        // Blend IO Frac with Context Switch Rate (heuristic)
+        // High CS rate -> Interactive/IO
+        // Normalize CS rate: say 1000/sec is high?
+        double real_io = 0;
+        if (g_sys_telemetry.ctxt_switch_rate > 100.0) real_io = 0.5;
+        if (g_sys_telemetry.ctxt_switch_rate > 1000.0) real_io = 1.0;
+        
+        io_frac = (1.0 - TELEMETRY_BLEND_IO) * io_frac +
+                  TELEMETRY_BLEND_IO * real_io;
+    }
 
     Weights next_w = data->w;
 
@@ -137,7 +161,7 @@ static void ammwcs_adapt(Scheduler* self, double current_time) {
     data->w.w_age /= sum;
 }
 
-Scheduler* scheduler_create_ammwcs(Weights initial_weights) {
+Scheduler* scheduler_create_ammwcs(Weights initial_weights, int use_telemetry) {
     Scheduler* s = malloc(sizeof(Scheduler));
     s->name = "AMMWCS";
     s->enqueue = ammwcs_enqueue;
@@ -151,7 +175,9 @@ Scheduler* scheduler_create_ammwcs(Weights initial_weights) {
     d->size = 0;
     d->runqueue = malloc(sizeof(PCB*) * d->capacity);
     d->avg_latency = 0;
+    d->avg_latency = 0;
     d->io_frac = 0;
+    d->use_telemetry = use_telemetry;
     
     s->data = d;
     return s;

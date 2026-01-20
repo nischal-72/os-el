@@ -21,9 +21,11 @@ def plot_metrics(metrics_file, output_file):
     axes[0].grid(True, alpha=0.3)
     
     # CPU Util
-    axes[1].plot(df['time'], df['cpu_util'], color='green')
-    axes[1].set_ylabel('Utilization (0-1)')
+    df['cpu_util_pct'] = df['cpu_util'] * 100.0
+    axes[1].plot(df['time'], df['cpu_util_pct'], color='green')
+    axes[1].set_ylabel('CPU Utilization (%)')
     axes[1].set_title('CPU Utilization')
+    axes[1].set_ylim(0, 105)
     axes[1].grid(True, alpha=0.3)
     
     # Runqueue Length

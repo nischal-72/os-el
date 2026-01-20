@@ -5,6 +5,7 @@
 #include "scheduler.h"
 #include "util.h"
 #include "metrics.h"
+#include <time.h>
 
 typedef struct Simulator {
     double clock;
@@ -18,6 +19,13 @@ typedef struct Simulator {
     // Config
     double max_duration;
     double metric_interval;
+    
+    // Telemetry Config
+    int use_telemetry; // 0=None, 1=Linux
+    int telemetry_auto_count;
+    int telemetry_pids[32];
+    int telemetry_pids_count;
+    struct timespec last_telemetry_time;
 } Simulator;
 
 Simulator* sim_create(Scheduler* sched, double duration, const char* outdir);

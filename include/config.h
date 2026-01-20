@@ -23,4 +23,8 @@
 #define MAX_PROCESSES 1000
 #define MAX_BURSTS 100
 
+// Telemetry Blending (0.0 = Pure Sim, 1.0 = Pure Real)
+#define TELEMETRY_BLEND_LOAD 0.4
+#define TELEMETRY_BLEND_IO   0.5
+
 #endif // CONFIG_H

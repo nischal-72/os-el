@@ -1,9 +1,12 @@
+#define _POSIX_C_SOURCE 199309L
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include "simulator.h"
 #include "config.h"
 #include "logger.h"
+#include "linux_telemetry.h"
+#include <time.h>
 #include <string.h>
 
 // Track runqueue length externally since schedulers manage their own queues
@@ -42,6 +45,17 @@ void sim_run(Simulator* sim) {
     logger_init(sim->outdir);
     g_runq_len = 0;
     
+    if (sim->use_telemetry) {
+        telemetry_init();
+        if (sim->telemetry_auto_count > 0) {
+            telemetry_auto_track(sim->telemetry_auto_count);
+        } else if (sim->telemetry_pids_count > 0) {
+            telemetry_set_tracked_pids(sim->telemetry_pids, sim->telemetry_pids_count);
+        }
+        
+        clock_gettime(CLOCK_MONOTONIC, &sim->last_telemetry_time);
+    }
+    
     // Schedule first metric log and adaptation
     Event e_metric = {sim->clock + sim->metric_interval, SCHEDULE_TICK, NULL};
     eq_push(sim->eq, e_metric);
@@ -57,6 +71,25 @@ void sim_run(Simulator* sim) {
     double max_wait_in_window = 0;
 
     while (!eq_empty(sim->eq) && sim->clock < sim->max_duration) {
+        // Wall-clock Telemetry Check
+        if (sim->use_telemetry) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            
+            double elapsed = (now.tv_sec - sim->last_telemetry_time.tv_sec) + 
+                             (now.tv_nsec - sim->last_telemetry_time.tv_nsec) / 1e9;
+                             
+            if (elapsed >= (METRIC_LOG_INTERVAL_MS / 1000.0)) {
+                telemetry_update(elapsed);
+                
+                double wall_ts = now.tv_sec + now.tv_nsec / 1e9;
+                
+                log_telemetry(sim->clock, wall_ts, &g_sys_telemetry);
+                
+                sim->last_telemetry_time = now;
+            }
+        }
+
         Event ev = eq_pop(sim->eq);
         double delta = ev.time - sim->clock;
         if (sim->current_proc) {
