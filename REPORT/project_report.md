@@ -176,13 +176,8 @@ All log files are flushed (`fflush()`) after every write, enabling live tailing 
 | `plot_weights.py` | `events.csv` | AMMWCS weight evolution over time |
 | `plot_telemetry.py` | `telemetry.csv` | Real CPU %, context switch rate, runnable tasks |
 
-### 6.2 Live Dashboard
-`viz/live_dashboard.py` provides real-time visualization during simulation:
-- **Latency Panel**: Avg wait/response time (ms)
-- **System Panel**: CPU utilization (%), context switch rate (switches/sec)
-- **Weights Panel**: 5 AMMWCS weights evolving in real-time
-
-Uses `matplotlib.animation` with tail-style log reading.
+> [!NOTE]
+> All plotting scripts use the headless `Agg` backend for WSL compatibility.
 
 ---
 

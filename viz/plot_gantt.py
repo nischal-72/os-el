@@ -1,4 +1,6 @@
 import pandas as pd
+import matplotlib
+matplotlib.use('Agg')  # Headless backend for WSL compatibility
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 import sys
