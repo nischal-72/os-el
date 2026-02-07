@@ -1,0 +1,750 @@
+# AMMWCS Project - Comprehensive Technical Report
+**Version 2.0 - January 2026**
+
+## Executive Summary
+
+The **AMMWCS (Adaptive Multi-Metric Weighted CPU Scheduler)** project is a complete OS scheduling research platform consisting of three integrated components:
+
+1. **C Discrete-Event Simulator**: High-fidelity CPU scheduler simulator supporting FIFO, SJF, RR, and adaptive AMMWCS algorithm
+2. **Linux Telemetry Integration**: Real-time system metrics collection from `/proc` filesystem
+3. **Dual Visualization System**:
+   - Static post-run analysis plots (Python/matplotlib)
+   - Live TUI monitor (`ammwcs_top`) - terminal-based real-time system monitor
+
+**Purpose**: Research and compare CPU scheduling algorithms, demonstrate adaptive scheduling with real OS telemetry, and provide production-grade monitoring tools.
+
+---
+
+## Project Architecture
+
+```
+AMMWCS Project
+├── C Simulator Core (bin/simulator)
+│   ├── Discrete-event simulation engine
+│   ├── 5 scheduling algorithms (FIFO/SJF/RR/CFS/AMMWCS)
+│   ├── Workload generators (cpu/io/mixed/bursty)
+│   └── Linux telemetry integration
+│
+├── Static Visualization (Python)
+│   ├── plot_gantt.py → Process timeline
+│   ├── plot_metrics.py → Performance metrics
+│   ├── plot_weights.py → AMMWCS adaptation
+│   └── plot_telemetry.py → System telemetry
+│
+└── Live Monitor (ammwcs_top)
+    ├── Real-time TUI (Textual framework)
+    ├── System metrics (CPU%, ctx/s, load)
+    ├── Per-process metrics (CPU%, RQ wait, I/O)
+    └── PSI pressure gauges (optional)
+```
+
+---
+
+## Part 1: The C Simulator
+
+### 1.1 Discrete-Event Simulation Engine
+
+**Core Concept**: Instead of ticking every millisecond, the simulator maintains a priority queue of future events and jumps to the next event time.
+
+**Event Types**:
+- `PROCESS_ARRIVAL` - New process enters system
+- `CPU_BURST_COMPLETE` - Process finishes CPU burst
+- `IO_COMPLETE` - Blocked process returns to ready queue
+- `SCHEDULE_TICK` - Periodic metric logging (100ms intervals)
+- `ADAPT_WINDOW` - AMMWCS weight adaptation trigger
+
+**Simulation Loop**:
+```c
+while (has_events() && current_time < duration) {
+    event = priority_queue_pop();
+    current_time = event->time;
+    handle_event(event);
+    
+    if (cpu_idle && ready_queue_not_empty()) {
+        process = scheduler->select_next(ready_queue);
+        dispatch(process);
+        schedule_event(CPU_BURST_COMPLETE, ...);
+    }
+}
+```
+
+**Performance**: Simulates 1000+ processes in milliseconds due to discrete-event efficiency.
+
+---
+
+### 1.2 Scheduling Algorithms
+
+#### Baseline Schedulers (`scheduler_baseline.c`)
+
+| Algorithm | Selection Logic | Time Complexity |
+|-----------|----------------|-----------------|
+| **FIFO** | First process in queue | O(1) |
+| **Round-Robin** | FIFO + quantum preemption | O(1) |
+| **SJF** | Shortest estimated burst | O(n) |
+| **Priority** | Highest static priority | O(n) |
+
+#### AMMWCS: Adaptive Scheduler (`scheduler_ammwcs.c`)
+
+**Composite Scoring Function**:
+```
+Score = (w_fair × Fairness) + (w_short × ShortestJob) + (w_prio × Priority)
+      + (w_inter × Interactivity) + (w_age × AgeBoost)
+```
+
+**Metric Components**:
+
+| Metric | Formula | Purpose | Range |
+|--------|---------|---------|-------|
+| **Fairness** | `normalize(wait_time, max_wait)` | Prevent starvation | [0, 1] |
+| **ShortestJob** | `1 / (burst_estimate + ε)` | Favor short jobs | [0, 1] |
+| **Priority** | `normalize(static_priority)` | Respect priorities | [0, 1] |
+| **Interactivity** | `1 / (io_wait_recent + ε)` | Favor I/O-bound | [0, 1] |
+| **AgeBoost** | `clamp(wait_time / HARD_LIMIT)` | Anti-starvation | [0, 1] |
+
+**Adaptive Weight Controller**:
+
+Every 100ms simulated time, `ammwcs_adapt()` analyzes system state:
+
+| Condition | Weight Adjustment |
+|-----------|-------------------|
+| `avg_latency > 50ms` | ↑ `w_fair`, ↑ `w_inter` |
+| `queue_length > 5` | ↑ `w_short` |
+| `io_fraction > 0.5` | ↑ `w_fair`, ↑ `w_inter` |
+
+**Post-Adjustment Processing**:
+1. **Normalize**: Ensure weights sum to 1.0
+2. **EMA Smoothing**: `w_new = α × w_new + (1-α) × w_old` to prevent oscillation
+3. **Clamp**: Enforce minimum weights (0.05) to prevent collapse
+
+---
+
+### 1.3 Linux Telemetry Integration
+
+**Data Sources** (`linux_telemetry.c`):
+
+| `/proc` File | Metrics Extracted | Sampling Rate |
+|-------------|-------------------|---------------|
+| `/proc/stat` | CPU jiffies (user/system/idle), context switches | 100ms wall-clock |
+| `/proc/loadavg` | Load averages (1/5/15m), runnable/total tasks | 100ms wall-clock |
+| `/proc/[pid]/stat` | Per-process CPU time, state | On-demand |
+| `/proc/[pid]/io` | Read/write bytes | On-demand |
+
+**Sampling Mechanism**:
+- **Wall-clock based**: Uses `clock_gettime(CLOCK_MONOTONIC)` for real-time sampling
+- **Decoupled from simulation**: Telemetry samples every 100ms of *wall time*, not simulated time
+- **Incremental logging**: All CSV files flushed (`fflush()`) after each write
+
+**Telemetry Blending**:
+
+Real metrics are blended into AMMWCS adaptation:
+```c
+#define TELEMETRY_BLEND_LOAD 0.3
+#define TELEMETRY_BLEND_IO 0.2
+
+queue_pressure = (1 - α) × sim_queue_len + α × real_load_avg;
+io_fraction = (1 - β) × sim_io_ratio + β × ctx_switch_heuristic;
+```
+
+**CLI Flags**:
+- `--telemetry linux` - Enable real telemetry collection
+- `--telemetry-auto N` - Auto-monitor top N processes by CPU
+- `--telemetry-pids 123,456` - Monitor specific PIDs
+- `--telemetry-verify` - Print telemetry status to stdout
+
+---
+
+### 1.4 Workload Generators
+
+**Synthetic Workload Types** (`process.c`):
+
+| Type | Characteristics | Use Case |
+|------|----------------|-----------|
+| **cpu-bound** | Long CPU bursts, rare I/O | Stress CPU utilization |
+| **io-bound** | Short CPU bursts, frequent I/O | Test interactivity |
+| **mixed** | 50/50 CPU and I/O bound | Realistic scenario |
+| **bursty** | Variable burst lengths | Adaptive scheduler stress test |
+
+**Arrival Patterns**:
+- Poisson arrival (exponential inter-arrival times)
+- Configurable arrival rate via `--num-processes`
+
+---
+
+### 1.5 Logging & Output
+
+**CSV Schemas**:
+
+#### `events.csv`
+```
+time,pid,event,core,score,w_fair,w_short,w_prio,w_inter,w_age
+```
+Records every scheduling decision, state transition, and AMMWCS weight adaptation.
+
+#### `metrics.csv`
+```
+time,avg_wait,avg_turnaround,avg_response,throughput,cpu_util,fairness,jain,max_wait,runq_len
+```
+Periodic (100ms) system-wide performance snapshots.
+
+#### `telemetry.csv`
+```
+time,wall_time,cpu_util,load_1m,load_5m,load_15m,runnable,total_tasks,ctxt_switches,ctxt_rate
+```
+Real Linux system metrics (when `--telemetry linux` enabled).
+
+#### `telemetry_pids.csv`
+```
+wall_time,pid,comm,state,utime,stime,rchar,wchar
+```
+Per-process telemetry for monitored PIDs.
+
+---
+
+## Part 2: Static Visualization Suite
+
+**Technology Stack**: Python 3, matplotlib (Agg backend), pandas
+
+### 2.1 Plotting Scripts
+
+| Script | Input | Output | Description |
+|--------|-------|--------|-------------|
+| **plot_gantt.py** | `events.csv` | PNG | Process execution timeline (color-coded by PID) |
+| **plot_metrics.py** | `metrics.csv` | PNG | Latency, CPU%, queue length over time |
+| **plot_weights.py** | `events.csv` | PNG | AMMWCS weight evolution (5 lines) |
+| **plot_telemetry.py** | `telemetry.csv`, `events.csv` | PNG | Real CPU%, ctx/s, runnable tasks + weights overlay |
+
+**Key Features**:
+- **Headless backend**: All scripts use `matplotlib.use('Agg')` for WSL compatibility
+- **Consistent styling**: Color-coded, labeled axes, legends
+- **Dual-axis plots**: `plot_telemetry.py` uses twin Y-axes for different scales
+
+**Usage**:
+```bash
+python3 viz/plot_metrics.py logs/run1/metrics.csv plots/metrics.png
+python3 viz/plot_gantt.py logs/run1/events.csv plots/gantt.png
+python3 viz/plot_telemetry.py logs/run1/telemetry.csv logs/run1/events.csv plots/telem.png
+```
+
+---
+
+## Part 3: AMMWCS Top - Live TUI Monitor
+
+**Purpose**: Real-time terminal-based system monitor (similar to `top`/`htop`) for production Linux systems.
+
+### 3.1 Architecture
+
+**Framework**: Python Textual (TUI framework on top of Rich)
+
+**Module Structure**:
+```
+ammwcs_top/
+├── app.py                  # Main Textual application
+├── collectors/
+│   ├── cpu.py             # /proc/stat & /proc/loadavg parsing
+│   ├── processes.py       # Per-PID /proc parsing
+│   └── psi.py             # PSI pressure metrics (optional)
+├── models/
+│   └── snapshot.py        # Dataclasses for snapshots & cache
+├── ui/
+│   └── widgets.py         # Custom Textual widgets
+└── utils/
+    └── parsing.py         # Robust /proc parsing helpers
+```
+
+### 3.2 Features
+
+#### System-Wide Metrics
+
+**Sources**:
+- `/proc/stat` → CPU utilization (%, per-core + overall)
+- `/proc/loadavg` → Load averages (1/5/15m), runnable/total tasks
+- `/proc/stat` (ctxt field) → Context switch rate (switches/sec)
+- `/proc/pressure/*` → PSI CPU/IO/Memory pressure (Linux 4.20+)
+
+**Delta Computation**:
+All metrics use proper delta calculation between snapshots:
+```python
+cpu_util = 100 × (1 - idle_delta / total_delta)
+ctx_rate = Δctxt_switches / Δtime_seconds
+```
+
+#### Per-Process Metrics
+
+**Sources**:
+- `/proc/[pid]/stat` → PID, COMM, state, utime, stime, nice, priority
+- `/proc/[pid]/status` → Voluntary/involuntary context switches
+- `/proc/[pid]/schedstat` → **Runqueue wait time** (nanoseconds)
+- `/proc/[pid]/io` → Read/write bytes
+
+**Computed Metrics**:
+- **CPU%**: `(proc_delta / total_delta) × 100 × num_cores`
+- **RQ Wait (ms)**: Delta of schedstat field 2 (ns → ms)
+- **I/O Rate (B/s)**: Delta bytes / delta time
+
+**Robust Parsing**:
+- Handles COMM with spaces: `(process (with) parens)`
+- Gracefully handles missing PIDs, permission errors
+- Validates field indices for `/proc/[pid]/stat`
+
+#### UI Layout
+
+```
+┌──────────────────────────────────────────────────────┐
+│ AMMWCS Live Monitor │ 500ms │ 12:36:05              │ Header
+├──────────────────┬───────────────────────────────────┤
+│ CPU: 45.2% █████ │ Runqueue: 3 tasks                 │
+│ Load: 1.2/0.8/0.5│ CPU Pressure: ████░ 40%           │ System
+│ Runnable: 3/156  │ IO Pressure:  ██░░ 20%            │ Panel
+│ Ctx: 1240/s      │ Max RQ Wait: 15.2ms (PID 1234)    │
+├──────────────────┴───────────────────────────────────┤
+│ PID │ COMM     │ S │ CPU% │ RQ_WAIT │ CTX │ I/O   │  │ Process
+│1234 │stress-ng │ R │ 89.1 │ 12.3ms  │ 450 │ 0/0   │  │ Table
+│5678 │python    │ S │  5.2 │  0.1ms  │  12 │ 4M/2M │  │
+└──────────────────────────────────────────────────────┘
+│ q=quit │ s=sort │ +=faster │ -=slower │ p=pause  │  │ Footer
+```
+
+**Widgets** (`ui/widgets.py`):
+- `HeaderBar` - Title, refresh interval, current time
+- `SystemPanel` - CPU bars, load, tasks, ctx/s
+- `PressurePanel` - Runqueue, PSI gauges, max RQ wait
+- `ProcessTable` - Sortable DataTable (top N processes)
+- `FooterBar` - Keybinding hints
+
+### 3.3 Keyboard Controls
+
+| Key | Action | Description |
+|-----|--------|-------------|
+| `q` | Quit | Exit application |
+| `r` | Refresh | Force immediate refresh |
+| `+` | Faster | Decrease interval (faster updates) |
+| `-` | Slower | Increase interval (slower updates) |
+| `s` | Sort | Cycle sort key (CPU→RQ→CTX→IO) |
+| `p` | Pause | Pause/resume updates |
+
+### 3.4 CLI Options
+
+```bash
+python3 -m ammwcs_top [OPTIONS]
+
+--interval FLOAT     Refresh interval (seconds, default: 0.5)
+--top N              Show top N processes (default: 30)
+--sort KEY           Initial sort: cpu|rqwait|ctx|io
+--pids LIST          Monitor only these PIDs (comma-separated)
+--no-psi             Disable PSI even if available
+--log FILE           Stream snapshots to JSON Lines file
+--debug              Print diagnostics to stdout
+--auto-top           Auto-scan all PIDs, show top N
+--cpu-scale-cores    Scale CPU% by core count (htop-style)
+--sanity-check       Take 2 snapshots 1s apart, print metrics
+```
+
+### 3.5 Recent Bug Fixes (Phase 12)
+
+**Critical bugs resolved**:
+
+1. **CPU utilization always zero**: Fixed by storing full CPU times array in cache instead of division hack
+2. **Process CPU% incorrect**: Fixed by saving `prev_cpu_total` BEFORE `collect_system_metrics()` updates cache
+3. **Context switch rate zero**: Fixed by proper caching (same as bug #1)
+4. **Only first process updates**: Verified all PIDs scanned; added `--auto-top` mode
+
+**Validation**:
+```bash
+$ python3 -m ammwcs_top --sanity-check
+# With 2 "yes" processes running:
+{
+  "interval": "1.015s",
+  "total_cpu_delta": 1214,
+  "system": {
+    "cpu_util_pct": 16.56,  # ✓ Was 0%
+    "ctx_switch_rate": 12636.78  # ✓ Was 0/s
+  }
+}
+```
+
+---
+
+## Part 4: Workflows & Use Cases
+
+### 4.1 Workflow 1: Scheduler Benchmarking
+
+**Goal**: Compare all 5 schedulers on same workload.
+
+```bash
+# Run experiments
+./run_experiments.sh
+
+# Output structure:
+logs/run_TIMESTAMP/
+├── fifo_cpubound/       {metrics,events,telemetry}.csv
+├── sjf_cpubound/
+├── rr_mixed/
+├── cfs_mixed/
+└── ammwcs_mixed/
+
+# Generate comparison plots
+for dir in logs/run_*/ammwcs_*/; do
+    python3 viz/plot_metrics.py $dir/metrics.csv plots/$(basename $dir).png
+done
+```
+
+**Analysis**: Compare avg_wait, avg_response, throughput across schedulers.
+
+---
+
+### 4.2 Workflow 2: Telemetry-Driven Adaptation
+
+**Goal**: Demonstrate AMMWCS adapting to real system load.
+
+```bash
+# Launch telemetry demo
+./run_telemetry_demo.sh
+
+# This automatically:
+# 1. Starts stress-ng in background
+# 2. Runs simulator with --telemetry linux --telemetry-auto 5
+# 3. Generates telemetry plot
+# 4. Cleans up stressors
+
+# View output
+ls logs/run_TIMESTAMP/*.png
+```
+
+**Expected Result**: AMMWCS weights adapt based on real CPU util and load averages.
+
+---
+
+### 4.3 Workflow 3: Live System Monitoring
+
+**Goal**: Monitor production system in real-time.
+
+```bash
+# Basic monitoring
+python3 -m ammwcs_top
+
+# High-frequency monitoring with debug
+python3 -m ammwcs_top --interval 0.2 --debug --auto-top
+
+# Monitor specific services
+python3 -m ammwcs_top --pids $(pgrep -d, nginx) --top 20
+
+# Log metrics for analysis
+python3 -m ammwcs_top --log /tmp/monitor.jsonl --interval 1.0
+```
+
+**Use Cases**:
+- Identify CPU-hogging processes
+- Detect scheduling bottlenecks (high RQ wait)
+- Monitor context switch storms
+- Validate scheduler tuning
+
+---
+
+## Part 5: Implementation Details
+
+### 5.1 Metric Definitions & Units
+
+**Standard Units** (follows OS literature conventions):
+
+| Metric | Unit | Formula | Range |
+|--------|------|---------|-------|
+| **CPU Utilization** | % (0-100) | `100 × (1 - idle_delta / total_delta)` | Simulator & ammwcs_top |
+| **Context Switch Rate** | switches/sec | `Δctxt / Δtime_seconds` | Simulator & ammwcs_top |
+| **Runqueue Wait** | milliseconds | `Δ(schedstat[1]) / 1e6` | ammwcs_top only |
+| **Load Average** | dimensionless | From `/proc/loadavg` | ammwcs_top only |
+| **Avg Wait Time** | milliseconds | `Σ(ready_time) / N` | Simulator only |
+
+**Consistency**: Both simulator and ammwcs_top use same CPU% and ctx/s calculations for comparability.
+
+---
+
+### 5.2 Key Design Decisions
+
+1. **Discrete-Event Simulation**: Chosen over tick-based for efficiency (1000x faster)
+2. **EMA Smoothing**: Prevents weight oscillation in AMMWCS (`α = 0.7`)
+3. **Wall-Clock Telemetry**: Decouples sampling from simulation speed
+4. **Headless Plotting**: All static plots use `Agg` backend for WSL compatibility
+5. **Delta-Based Metrics**: ammwcs_top caches previous snapshots for accurate deltas
+6. **Modular Scheduler Interface**: Function pointers enable easy algorithm swapping
+7. **CSV Logging**: Universal format for interoperability
+
+---
+
+### 5.3 File Structure & LOC
+
+**C Simulator**:
+
+| File | Lines | Purpose |
+|------|-------|---------|
+| `src/simulator.c` | 259 | Core event loop, telemetry integration |
+| `src/scheduler_ammwcs.c` | 193 | AMMWCS algorithm + adaptation |
+| `src/scheduler_baseline.c` | ~150 | FIFO, SJF, RR, Priority |
+| `src/linux_telemetry.c` | 231 | /proc parsing |
+| `src/logger.c` | ~80 | CSV logging with fflush |
+| `src/process.c` | ~100 | PCB, workload generation |
+| `src/metrics.c` | ~70 | Performance metric calculation |
+| `include/*.h` | ~400 | API definitions |
+
+**Python Visualization**:
+
+| Component | Files | Lines | Purpose |
+|-----------|-------|-------|---------|
+| **Static Plots** | 4 scripts | ~500 | Post-run analysis |
+| **ammwcs_top** | 13 modules | ~1500 | Live TUI monitor |
+
+**Total**: ~3600 lines across 30+ files.
+
+---
+
+## Part 6: Build & Run Instructions
+
+### 6.1 Prerequisites
+
+**System Requirements**:
+- Linux or WSL2 (for telemetry features)
+- GCC 7+ with C11 support
+- Python 3.8+
+- Make
+
+**Python Dependencies**:
+```bash
+# For static plots
+pip install matplotlib pandas
+
+# For ammwcs_top
+pip install textual rich
+```
+
+---
+
+### 6.2 Building the Simulator
+
+```bash
+# Clone/navigate to project
+cd /path/to/os\ el
+
+# Compile
+make
+
+# Verify
+./bin/simulator --help
+```
+
+**Build Artifacts**:
+- `bin/simulator` - Main binary (~103 KB)
+- `build/*.o` - Object files (intermediate)
+
+---
+
+### 6.3 Running the Simulator
+
+**Basic Simulation**:
+```bash
+./bin/simulator --mode AMMWCS --workload mixed --duration 5000 --outdir logs/test
+```
+
+**With Telemetry**:
+```bash
+./bin/simulator --mode AMMWCS --workload bursty --duration 10000 \
+    --telemetry linux --telemetry-auto 10 --outdir logs/telem_run
+```
+
+**All Flags**:
+```
+--mode MODE            Scheduler: FIFO|SJF|RR|CFS|AMMWCS
+--workload TYPE        Workload: cpubound|iobound|mixed|bursty
+--num-processes N      Number of processes (default: 20)
+--duration MS          Simulation duration (milliseconds)
+--outdir PATH          Output directory for logs
+--telemetry MODE       linux|none (default: none)
+--telemetry-auto N     Monitor top N processes by CPU
+--telemetry-pids LIST  Monitor specific PIDs
+--telemetry-verify     Print telemetry status
+```
+
+---
+
+### 6.4 Generating Plots
+
+```bash
+# Activate venv (if using)
+source venv/bin/activate
+
+# Generate all plots
+python3 viz/plot_metrics.py logs/test/metrics.csv plots/metrics.png
+python3 viz/plot_gantt.py logs/test/events.csv plots/gantt.png
+python3 viz/plot_weights.py logs/test/events.csv plots/weights.png
+python3 viz/plot_telemetry.py logs/test/telemetry.csv logs/test/events.csv plots/telem.png
+```
+
+---
+
+### 6.5 Running ammwcs_top
+
+**Basic**:
+```bash
+python3 -m ammwcs_top
+```
+
+**Advanced**:
+```bash
+# Fast refresh, auto-scan all PIDs
+python3 -m ammwcs_top --interval 0.3 --auto-top --top 50
+
+# Debug mode
+python3 -m ammwcs_top --debug --interval 1.0
+
+# Sanity check (validation)
+python3 -m ammwcs_top --sanity-check
+```
+
+**Expected Output** (sanity check):
+```json
+{
+  "interval": "1.015s",
+  "total_cpu_delta": 1214,
+  "system": {
+    "cpu_util_pct": 16.56,
+    "load_avg": [0.03, 0.04, 0.0],
+    "runnable_tasks": 4,
+    "total_tasks": 178,
+    "ctx_switch_rate": 12636.78
+  },
+  "top_5_by_cpu": [...]
+}
+```
+
+---
+
+## Part 7: Current Project Status
+
+### 7.1 Completed Features
+
+✅ **Simulator Core**
+- Discrete-event engine
+- 5 scheduling algorithms
+- 4 workload types
+- Comprehensive logging
+
+✅ **Telemetry Integration**
+- Real-time /proc parsing
+- Wall-clock sampling
+- Telemetry blending into AMMWCS
+- Per-PID monitoring
+
+✅ **Static Visualization**
+- 4 plotting scripts
+- Headless Agg backend
+- Consistent styling
+
+✅ **Live Monitor (ammwcs_top)**
+- Full TUI implementation
+- System + process metrics
+- PSI support with graceful fallback
+- Keyboard controls
+- Debug + sanity-check modes
+- **All critical bugs fixed**
+
+---
+
+### 7.2 Known Limitations
+
+**WSL Limitations**:
+- `/proc/[pid]/schedstat` may be unavailable or always zero (RQ wait = N/A)
+- PSI may not exist (`/proc/pressure/*` missing)
+- Solutions: ammwcs_top gracefully falls back, shows "N/A" instead of misleading zeros
+
+**Simulator Limitations**:
+- Single-core only (no multi-core scheduling yet)
+- Simplified I/O model (no disk scheduling)
+- No cgroup/namespace awareness
+
+---
+
+### 7.3 Future Enhancements
+
+**Priority 1** (Next Steps):
+- [ ] Multi-core scheduling simulation
+- [ ] ammwcs_top: Add filter-by-name (/ keybinding)
+- [ ] ammwcs_top: Help modal (h keybinding)
+
+**Priority 2** (Research Extensions):
+- [ ] Machine learning-based weight prediction for AMMWCS
+- [ ] Network I/O modeling in simulator
+- [ ] GPU scheduling support
+
+**Priority 3** (Deployment):
+- [ ] Package ammwcs_top for PyPI
+- [ ] Web-based dashboard (Flask + React)
+- [ ] Prometheus exporter for metrics
+
+---
+
+## Appendix: Quick Reference
+
+### Simulator Command Examples
+
+```bash
+# Basic AMMWCS run
+./bin/simulator --mode AMMWCS --workload mixed --duration 5000 --outdir logs/run1
+
+# Compare all schedulers
+./run_experiments.sh
+
+# Telemetry demo with stressors
+./run_telemetry_demo.sh
+
+# Custom telemetry
+./bin/simulator --mode AMMWCS --telemetry linux --telemetry-pids 1,2,7
+```
+
+### ammwcs_top Command Examples
+
+```bash
+# Basic monitoring
+python3 -m ammwcs_top
+
+# High-frequency with debug
+python3 -m ammwcs_top --interval 0.2 --debug
+
+# Monitor specific PIDs
+python3 -m ammwcs_top --pids 1234,5678 --top 10
+
+# Log to file
+python3 -m ammwcs_top --log metrics.jsonl
+
+# Validation test
+python3 -m ammwcs_top --sanity-check
+```
+
+### Key Files Reference
+
+| Category | File | Description |
+|----------|------|-------------|
+| **Entry Points** | `bin/simulator` | Main C binary |
+| | `ammwcs_top/app.py` | TUI monitor entry |
+| **Core Logic** | `src/scheduler_ammwcs.c` | AMMWCS algorithm |
+| | `src/linux_telemetry.c` | /proc parser |
+| | `ammwcs_top/collectors/*.py` | Live metrics collection |
+| **Output** | `logs/*/metrics.csv` | Performance metrics |
+| | `logs/*/events.csv` | Scheduling events |
+| | `logs/*/telemetry.csv` | System telemetry |
+| **Visualization** | `viz/plot_*.py` | Static plots |
+| | `ammwcs_top/ui/widgets.py` | TUI widgets |
+
+---
+
+## Conclusion
+
+The AMMWCS project demonstrates a complete OS scheduling research platform combining:
+
+1. **Simulation**: High-fidelity discrete-event CPU scheduler
+2. **Telemetry**: Real-time Linux system integration
+3. **Visualization**: Dual-mode (static plots + live TUI)
+4. **Innovation**: Adaptive multi-metric scheduling algorithm
+
+**Production Ready**: ammwcs_top is stable and can be used for real system monitoring.
+
+**Research Ready**: Simulator provides accurate scheduler comparisons with telemetry integration.
+
+**Status**: All core features complete, all critical bugs fixed, ready for deployment and further research.

@@ -2,6 +2,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 #include "logger.h"
 
 static FILE *fp_events = NULL;
@@ -13,7 +16,12 @@ void logger_init(const char* outdir) {
     char path[512];
     
     // Create directory (WSL/Linux style)
-    mkdir(outdir, 0777);
+    // Create directory (Cross-platform)
+    #ifdef _WIN32
+        _mkdir(outdir);
+    #else
+        mkdir(outdir, 0777);
+    #endif
 
     snprintf(path, sizeof(path), "%s/events.csv", outdir);
     fp_events = fopen(path, "w");

@@ -53,7 +53,9 @@ void sim_run(Simulator* sim) {
             telemetry_set_tracked_pids(sim->telemetry_pids, sim->telemetry_pids_count);
         }
         
+        #ifndef _WIN32
         clock_gettime(CLOCK_MONOTONIC, &sim->last_telemetry_time);
+        #endif
     }
     
     // Schedule first metric log and adaptation
@@ -73,6 +75,7 @@ void sim_run(Simulator* sim) {
     while (!eq_empty(sim->eq) && sim->clock < sim->max_duration) {
         // Wall-clock Telemetry Check
         if (sim->use_telemetry) {
+            #ifndef _WIN32
             struct timespec now;
             clock_gettime(CLOCK_MONOTONIC, &now);
             
@@ -88,6 +91,7 @@ void sim_run(Simulator* sim) {
                 
                 sim->last_telemetry_time = now;
             }
+            #endif
         }
 
         Event ev = eq_pop(sim->eq);
@@ -196,6 +200,9 @@ void sim_run(Simulator* sim) {
                 Event next_adapt = {sim->clock + ADAPT_WINDOW_MS, ADAPT_WINDOW, NULL};
                 eq_push(sim->eq, next_adapt);
                 break;
+
+            case TELEMETRY_UPDATE:
+                break; // Handled in main loop polling, but safety stub here
         }
         
         // If CPU is idle, pick next process

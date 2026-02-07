@@ -1,3 +1,4 @@
+#ifndef _WIN32
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,16 +58,11 @@ static int filter_pids(const struct dirent *entry) {
 
 void telemetry_auto_track(int count) {
     // Simple heuristic: pick valid PIDs from /proc
-    // In a real sophisticated version, we'd sort by CPU usage.
-    // For now, let's pick the first N PIDs we can access.
-    
     struct dirent **namelist;
     int n = scandir("/proc", &namelist, filter_pids, alphasort);
     if (n < 0) return;
     
     int tracked = 0;
-    // Skip small PIDs (usually system overhead) to find something interesting?
-    // Or just take what we find.
     for (int i = 0; i < n && tracked < count && tracked < MAX_TRACKED_PIDS; i++) {
         int pid = atoi(namelist[i]->d_name);
         if (pid > 1) { // Skip init
@@ -122,16 +118,10 @@ static void read_system_cpu_load(double delta_sec) {
     
     // Read load approx and task counts
     if ((fp = fopen("/proc/loadavg", "r"))) {
-        // Format: 0.00 0.01 0.05 1/456 1234
-        // We need the 4th field "1/456"
         char buffer[128];
         if (fgets(buffer, sizeof(buffer), fp)) {
             char* slash = strchr(buffer, '/');
             if (slash) {
-                // Find start of runnable count (space before it)
-                // "0.00 0.01 0.05 1/456 1234"
-                //                 ^
-                // We can use sscanf to skip floats
                 double l1, l5, l15;
                 char tasks[32];
                 sscanf(buffer, "%lf %lf %lf %s", &l1, &l5, &l15, tasks);
@@ -154,6 +144,7 @@ static void read_system_cpu_load(double delta_sec) {
 }
 
 static void read_pid_stats(int index, double delta_sec) {
+    (void)delta_sec;
     int pid = g_sys_telemetry.tracked_pids[index];
     char path[64];
     ProcessTelemetry* pt = &g_proc_telemetry[index];
@@ -167,12 +158,6 @@ static void read_pid_stats(int index, double delta_sec) {
         return;
     }
     
-    // stat file has complex parsing due to comm field potentially containing spaces and parens
-    // Scanf hack: skip pid and comm safely-ish by assuming comm ends at last ')' 
-    // Simplified parsing for robustness in a demo:
-    // PID (comm) state ppid pgrp session tty_nr tpgid flags minflt cminflt majflt cmajflt utime stime ...
-    
-    // We'll read the whole line then parse manually
     char buffer[1024];
     if (fgets(buffer, sizeof(buffer), fp)) {
         char* rparen = strrchr(buffer, ')');
@@ -190,16 +175,6 @@ static void read_pid_stats(int index, double delta_sec) {
                 strncpy(pt->comm, lparen + 1, len);
                 pt->comm[len] = '\0';
             }
-            
-            // Calc delta CPU
-            // Note: We need to store prev values to calculate actual utilization delta.
-            // For this simple implementation we store prev in the struct directly if we persist it?
-            // Actually `g_proc_telemetry` is persistent global. 
-            // We need 'prev_utime' in the struct to do this right.
-            // Let's rely on utime being increasing and calculate rate IF we executed before.
-            // But w/o prev fields we can't. Let's assume the user accepts raw utime/stime for now 
-            // OR add prev fields to struct. I'll add prev fields processing implicitly or update struct later.
-            // For now, just raw values.
         }
     }
     fclose(fp);
@@ -221,10 +196,38 @@ static void read_pid_stats(int index, double delta_sec) {
 
 void telemetry_update(double delta_time_sec) {
     if (delta_time_sec <= 0) delta_time_sec = 0.1; // safety
-    
     read_system_cpu_load(delta_time_sec);
-    
     for (int i = 0; i < g_sys_telemetry.num_tracked_pids; i++) {
         read_pid_stats(i, delta_time_sec);
     }
 }
+
+#else
+// Windows Stubs
+#include "linux_telemetry.h"
+#include <string.h>
+
+SystemTelemetry g_sys_telemetry;
+ProcessTelemetry g_proc_telemetry[MAX_TRACKED_PIDS];
+
+void telemetry_init(void) {
+    memset(&g_sys_telemetry, 0, sizeof(SystemTelemetry));
+    memset(g_proc_telemetry, 0, sizeof(ProcessTelemetry) * MAX_TRACKED_PIDS);
+}
+
+void telemetry_set_tracked_pids(const int* pids, int count) {
+    // Stub
+    (void)pids; (void)count;
+}
+
+void telemetry_auto_track(int count) {
+    // Stub
+    (void)count;
+}
+
+void telemetry_update(double delta_time_sec) {
+    // Stub: maybe simulate some data if needed?
+    // For now, keep it zero to avoid confusion.
+    (void)delta_time_sec;
+}
+#endif
