@@ -17,7 +17,8 @@ from textual import work
 from .models import MetricsCache, SystemSnapshot, ProcessSnapshot
 from .collectors import collect_system_metrics, collect_all_processes, collect_all_psi
 from .collectors.cpu import parse_proc_stat
-from .ui import HeaderBar, SystemPanel, PressurePanel, ProcessTable, FooterBar
+from .ui import HeaderBar, SystemPanel, WeightsPanel, PressurePanel, SchedulerBanner, ProcessTable, FooterBar
+from .scheduler import AMMWCSEngine
 
 
 class AMMWCSTopApp(App):
@@ -54,6 +55,20 @@ class AMMWCSTopApp(App):
         border: solid $primary;
     }
     
+    #weights_panel {
+        width: 40;
+        background: $surface;
+        padding: 1;
+        border: solid $primary;
+    }
+    
+    #scheduler_banner {
+        height: 3;
+        background: $surface;
+        padding: 1;
+        border: solid green;
+    }
+    
     #process_table {
         height: 1fr;
         background: $surface;
@@ -72,6 +87,7 @@ class AMMWCSTopApp(App):
         ("plus", "increase_interval", "Faster"),
         ("minus", "decrease_interval", "Slower"),
         ("s", "cycle_sort", "Sort"),
+        ("a", "toggle_adaptive", "Adaptive"),
         ("p", "toggle_pause", "Pause"),
     ]
     
@@ -100,10 +116,15 @@ class AMMWCSTopApp(App):
         # Data cache
         self.cache = MetricsCache()
         
+        # AMMWCS Scheduler Engine
+        self.ammwcs = AMMWCSEngine(adaptive=True)
+        
         # Widgets (will be initialized in compose)
         self.header_bar = None
         self.system_panel = None
+        self.weights_panel = None
         self.pressure_panel = None
+        self.scheduler_banner = None
         self.process_table = None
         self.footer_bar = None
     
@@ -111,7 +132,9 @@ class AMMWCSTopApp(App):
         """Compose the UI layout."""
         self.header_bar = HeaderBar(self.refresh_interval)
         self.system_panel = SystemPanel()
+        self.weights_panel = WeightsPanel()
         self.pressure_panel = PressurePanel()
+        self.scheduler_banner = SchedulerBanner()
         self.process_table = ProcessTable()
         self.footer_bar = FooterBar()
         
@@ -119,7 +142,9 @@ class AMMWCSTopApp(App):
         with Horizontal(id="main_container"):
             with Vertical():
                 yield self.system_panel
-                yield self.pressure_panel
+                yield self.weights_panel
+            yield self.pressure_panel
+        yield self.scheduler_banner
         yield self.process_table
         yield self.footer_bar
     
@@ -172,6 +197,15 @@ class AMMWCSTopApp(App):
         self.cache.system = system_snapshot
         self.cache.processes = {p.pid: p for p in process_snapshots}
         
+        # Score processes with AMMWCS
+        scored_processes = self.ammwcs.score_processes(process_snapshots, system_snapshot)
+        
+        # Update weights if adaptation window elapsed
+        self.ammwcs.update_weights(system_snapshot, scored_processes)
+        
+        # Select next process to schedule
+        next_proc = self.ammwcs.select_next(scored_processes)
+        
         # Find max runqueue wait
         max_rq_wait = 0.0
         max_rq_wait_pid = 0
@@ -182,16 +216,18 @@ class AMMWCSTopApp(App):
         
         # Debug output if enabled
         if self.debug_mode:
-            self._print_debug(system_snapshot, process_snapshots, total_cpu_delta, time_delta)
+            self._print_debug(system_snapshot, scored_processes, total_cpu_delta, time_delta)
         
         # Update UI
         self.system_panel.update_system(system_snapshot)
+        self.weights_panel.update_weights(self.ammwcs.get_weights(), self.ammwcs.is_adaptive())
         self.pressure_panel.update_pressure(system_snapshot, max_rq_wait, max_rq_wait_pid)
-        self.process_table.update_processes(process_snapshots, self.top_n)
+        self.scheduler_banner.update_decision(next_proc)
+        self.process_table.update_processes(scored_processes, self.top_n)
         
         # Log to file if enabled
         if self.log_file:
-            self._log_snapshot(system_snapshot, process_snapshots)
+            self._log_snapshot(system_snapshot, scored_processes)
     
     def _print_debug(self, system: SystemSnapshot, processes: List[ProcessSnapshot], total_delta: int, time_delta: float):
         """Print debug information."""
@@ -265,6 +301,10 @@ class AMMWCSTopApp(App):
     def action_toggle_pause(self) -> None:
         """Pause/resume updates."""
         self.paused = not self.paused
+    
+    def action_toggle_adaptive(self) -> None:
+        """Toggle adaptive weight adjustment."""
+        self.ammwcs.toggle_adaptive()
 
 
 def main():

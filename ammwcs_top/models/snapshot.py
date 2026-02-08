@@ -53,6 +53,20 @@ class ProcessSnapshot:
     io_write_rate_bps: float  # bytes/sec
     utime: int  # user time (jiffies)
     stime: int  # system time (jiffies)
+    
+    # AMMWCS scoring fields
+    ammwcs_score: float = 0.0
+    ammwcs_reason: str = ""
+    
+    # Individual metric components (for debugging)
+    metric_fairness: float = 0.0
+    metric_shortness: float = 0.0
+    metric_interactivity: float = 0.0
+    metric_priority: float = 0.0
+    metric_aging: float = 0.0
+    
+    # EMA tracking
+    burst_est_ms: float = 10.0  # Initial CPU burst estimate
 
 
 @dataclass

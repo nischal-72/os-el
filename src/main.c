@@ -3,7 +3,6 @@
 #include <string.h>
 #include <time.h>
 #include "simulator.h"
-#include "logger.h"
 
 // Forward declaration if not in header
 void generate_workload(struct EventQueue* eq, const char* type, int count, double duration);
@@ -73,7 +72,7 @@ int main(int argc, char** argv) {
     
     sim_run(sim);
     
-    printf("Simulation complete. Logs saved to %s\n", outdir);
+    printf("Simulation complete.\n");
     
     // Clean up would go here (omitted for brevity in first draft)
     return 0;

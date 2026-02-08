@@ -37,12 +37,9 @@ static void handle_arrival(Simulator* sim, PCB* proc) {
     sim->sched->enqueue(sim->sched, proc);
     g_runq_len++;
     
-    Weights w = {0};
-    log_event(sim->clock, proc->pid, "ARRIVAL", 0, 0, w);
 }
 
 void sim_run(Simulator* sim) {
-    logger_init(sim->outdir);
     g_runq_len = 0;
     
     if (sim->use_telemetry) {
@@ -85,10 +82,6 @@ void sim_run(Simulator* sim) {
             if (elapsed >= (METRIC_LOG_INTERVAL_MS / 1000.0)) {
                 telemetry_update(elapsed);
                 
-                double wall_ts = now.tv_sec + now.tv_nsec / 1e9;
-                
-                log_telemetry(sim->clock, wall_ts, &g_sys_telemetry);
-                
                 sim->last_telemetry_time = now;
             }
             #endif
@@ -124,7 +117,6 @@ void sim_run(Simulator* sim) {
                         sim->metrics.total_turnaround += sim->current_proc->turnaround_time;
                         window_completions++;
                         
-                        log_event(sim->clock, sim->current_proc->pid, "EXIT", 0, 0, (Weights){0});
                         sim->current_proc = NULL;
                     } else {
                         // Block for IO
@@ -133,8 +125,6 @@ void sim_run(Simulator* sim) {
                         
                         // Update IO wait EMA
                         metrics_update_ema(&sim->current_proc->io_wait_recent, io_time, EMA_ALPHA);
-                        
-                        log_event(sim->clock, sim->current_proc->pid, "BLOCK_IO", 0, 0, (Weights){0});
                         
                         Event io_done = {sim->clock + io_time, IO_COMPLETE, sim->current_proc};
                         eq_push(sim->eq, io_done);
@@ -148,7 +138,6 @@ void sim_run(Simulator* sim) {
                 ev.process->last_state_change = sim->clock;
                 sim->sched->enqueue(sim->sched, ev.process);
                 g_runq_len++;
-                log_event(sim->clock, ev.process->pid, "UNBLOCK", 0, 0, (Weights){0});
                 break;
                 
             case IO_BLOCK:
@@ -162,23 +151,10 @@ void sim_run(Simulator* sim) {
                     
                     double avg_wait = (window_dispatches > 0) ? window_wait_sum / window_dispatches : 0;
                     double avg_response = (window_dispatches > 0) ? window_response_sum / window_dispatches : 0;
-                    double avg_turnaround = (sim->metrics.completed_processes > 0) 
-                        ? sim->metrics.total_turnaround / sim->metrics.completed_processes : 0;
-                    double throughput = (sim->clock > 0) 
-                        ? (double)sim->metrics.completed_processes / (sim->clock / 1000.0) : 0;
                     
                     // Update EMAs
                     metrics_update_ema(&sim->metrics.avg_wait_window, avg_wait, EMA_ALPHA);
                     metrics_update_ema(&sim->metrics.avg_response_window, avg_response, EMA_ALPHA);
-                    
-                    log_metrics(sim->clock, sim->metrics.avg_wait_window, 
-                               avg_turnaround,
-                               sim->metrics.avg_response_window, 
-                               throughput,
-                               cpu_util, 
-                               0, 0, // fairness, jain (stubs)
-                               max_wait_in_window, 
-                               g_runq_len);
                     
                     // Reset window accumulators
                     sim->metrics.cpu_busy_time = 0;
@@ -231,13 +207,6 @@ void sim_run(Simulator* sim) {
                 double burst = next->cpu_bursts[next->burst_index];
                 metrics_update_ema(&next->cpu_recent, burst, EMA_ALPHA);
                 
-                // Get weights for logging (only meaningful for AMMWCS)
-                Weights w = {0};
-                if (strcmp(sim->sched->name, "AMMWCS") == 0) {
-                    w = ammwcs_get_weights(sim->sched);
-                }
-                
-                log_event(sim->clock, next->pid, "DISPATCH", 0, next->score, w);
                 
                 Event comp = {sim->clock + burst, CPU_BURST_COMPLETE, next};
                 eq_push(sim->eq, comp);
@@ -249,6 +218,4 @@ void sim_run(Simulator* sim) {
            sim->metrics.completed_processes,
            sim->metrics.completed_processes > 0 
                ? sim->metrics.total_turnaround / sim->metrics.completed_processes : 0);
-    
-    logger_close();
 }

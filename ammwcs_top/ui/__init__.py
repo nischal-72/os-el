@@ -1,8 +1,12 @@
-# UI package
+"""
+Custom UI widgets for ammwcs_top.
+"""
 from .widgets import (
     HeaderBar,
     SystemPanel,
+    WeightsPanel,
     PressurePanel,
+    SchedulerBanner,
     ProcessTable,
     FooterBar
 )
@@ -10,7 +14,9 @@ from .widgets import (
 __all__ = [
     'HeaderBar',
     'SystemPanel',
+    'WeightsPanel',
     'PressurePanel',
+    'SchedulerBanner',
     'ProcessTable',
     'FooterBar'
 ]

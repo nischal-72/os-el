@@ -19,7 +19,8 @@ class HeaderBar(Static):
     def update_header(self, current_time: str):
         """Update header with current time."""
         header_text = Text()
-        header_text.append("AMMWCS Live Scheduler Monitor", style="bold cyan")
+        header_text.append("AMMWCS Shadow Scheduler", style="bold cyan")
+        header_text.append(" (Read-Only)", style="dim")
         header_text.append(f" │ {int(self.refresh_interval * 1000)}ms", style="yellow")
         header_text.append(f" │ {current_time}", style="green")
         self.update(header_text)
@@ -67,6 +68,43 @@ class SystemPanel(Static):
     def _make_progress_bar(value: float, max_val: float, width: int) -> str:
         """Create a simple ASCII progress bar."""
         filled = int((value / max_val) * width)
+        bar = "█" * filled + "░" * (width - filled)
+        return bar
+
+
+class WeightsPanel(Static):
+    """Panel showing AMMWCS weights."""
+    
+    def update_weights(self, weights: dict, adaptive: bool = True):
+        """Update weights display."""
+        table = RichTable.grid(padding=(0, 1))
+        table.add_column(style="yellow", justify="left")
+        table.add_column(style="white")
+        
+        # Display each weight with bar
+        weight_items = [
+            ('Fair:', 'w_fair'),
+            ('Short:', 'w_short'),
+            ('Inter:', 'w_inter'),
+            ('Prio:', 'w_prio'),
+            ('Age:', 'w_age')
+        ]
+        
+        for label, key in weight_items:
+            value = weights.get(key, 0.0)
+            bar = self._make_weight_bar(value)
+            table.add_row(label, f"{value:.2f} {bar}")
+        
+        # Adaptive mode indicator
+        mode_text = "[green]ON[/]" if adaptive else "[dim]OFF[/]"
+        table.add_row("", f"[Adaptive: {mode_text}]")
+        
+        self.update(table)
+    
+    @staticmethod
+    def _make_weight_bar(value: float, width: int = 10) -> str:
+        """Create weight visualization bar."""
+        filled = int(value * width)
         bar = "█" * filled + "░" * (width - filled)
         return bar
 
@@ -128,51 +166,77 @@ class PressurePanel(Static):
         return f"{bar} {value:5.1f}%"
 
 
+class SchedulerBanner(Static):
+    """Banner showing AMMWCS scheduling decision."""
+    
+    def update_decision(self, selected_proc: Optional[ProcessSnapshot]):
+        """Update scheduler decision display."""
+        if not selected_proc:
+            self.update("[dim]→ No READY processes to schedule[/]")
+            return
+        
+        text = Text()
+        text.append("→ Would schedule: ", style="bold green")
+        text.append(f"PID {selected_proc.pid}", style="bold cyan")
+        text.append(f" ({selected_proc.comm})", style="white")
+        text.append(f" │ Score: {selected_proc.ammwcs_score:.3f}", style="yellow")
+        text.append(f" │ {selected_proc.ammwcs_reason}", style="magenta")
+        
+        self.update(text)
+
+
 class ProcessTable(DataTable):
     """Bottom panel with sortable process table."""
     
-    SORT_KEYS = ['cpu', 'rqwait', 'ctx', 'io']
+    SORT_KEYS = ['score', 'cpu', 'rqwait', 'io']
     
     def __init__(self):
         super().__init__()
-        self.current_sort = 'cpu'
+        self.current_sort = 'score'  # Default to AMMWCS score
         self.cursor_type = "row"
         
-        # Add columns
+        # Add columns for AMMWCS
         self.add_column("PID", width=7)
-        self.add_column("COMM", width=20)
+        self.add_column("COMM", width=18)
         self.add_column("S", width=3)
         self.add_column("CPU%", width=7)
         self.add_column("RQ_WAIT", width=10)
-        self.add_column("CTX", width=8)
-        self.add_column("I/O", width=15)
+        self.add_column("SCORE", width=7)
+        self.add_column("REASON", width=20)
     
     def update_processes(self, processes: List[ProcessSnapshot], top_n: int = 30):
         """Update table with process data."""
         self.clear()
         
         # Sort by current key
-        if self.current_sort == 'cpu':
+        if self.current_sort == 'score':
+            processes = sorted(processes, key=lambda p: p.ammwcs_score, reverse=True)
+        elif self.current_sort == 'cpu':
             processes = sorted(processes, key=lambda p: p.cpu_pct, reverse=True)
         elif self.current_sort == 'rqwait':
             processes = sorted(processes, key=lambda p: p.rq_wait_ms, reverse=True)
-        elif self.current_sort == 'ctx':
-            ctx_total = lambda p: p.vol_ctxt_switches_delta + p.nonvol_ctxt_switches_delta
-            processes = sorted(processes, key=ctx_total, reverse=True)
         elif self.current_sort == 'io':
             io_total = lambda p: p.io_read_rate_bps + p.io_write_rate_bps
             processes = sorted(processes, key=io_total, reverse=True)
         
         # Add top N
-        for proc in processes[:top_n]:
+        for i, proc in enumerate(processes[:top_n]):
+            # Color code by state
+            if proc.state == 'R':
+                state_style = "green"
+            elif proc.state == 'S':
+                state_style = "dim"
+            else:
+                state_style = "white"
+            
             self.add_row(
                 str(proc.pid),
-                proc.comm[:19],  # Truncate long names
-                proc.state,
+                proc.comm[:17],  # Truncate long names
+                f"[{state_style}]{proc.state}[/]",
                 f"{proc.cpu_pct:6.1f}",
                 f"{proc.rq_wait_ms:8.2f}ms",
-                f"{proc.vol_ctxt_switches_delta + proc.nonvol_ctxt_switches_delta}",
-                self._format_io(proc.io_read_rate_bps, proc.io_write_rate_bps)
+                f"{proc.ammwcs_score:.3f}",
+                proc.ammwcs_reason[:19]  # Truncate reason
             )
     
     def cycle_sort(self):
@@ -180,18 +244,7 @@ class ProcessTable(DataTable):
         idx = self.SORT_KEYS.index(self.current_sort)
         self.current_sort = self.SORT_KEYS[(idx + 1) % len(self.SORT_KEYS)]
     
-    @staticmethod
-    def _format_io(read_bps: float, write_bps: float) -> str:
-        """Format I/O rates as human-readable."""
-        def fmt_bytes(b):
-            if b < 1024:
-                return f"{int(b)}B"
-            elif b < 1024 * 1024:
-                return f"{b/1024:.0f}K"
-            else:
-                return f"{b/(1024*1024):.1f}M"
-        
-        return f"{fmt_bytes(read_bps)}/{fmt_bytes(write_bps)}"
+
 
 
 class FooterBar(Static):
@@ -201,5 +254,5 @@ class FooterBar(Static):
         super().__init__()
         self.update(
             "[bold]q[/]=quit  [bold]r[/]=refresh  [bold]+/-[/]=interval  "
-            "[bold]s[/]=sort  [bold]/[/]=filter  [bold]p[/]=pause  [bold]h[/]=help"
+            "[bold]s[/]=sort  [bold]a[/]=adaptive  [bold]p[/]=pause"
         )
